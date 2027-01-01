@@ -27,6 +27,16 @@ class MarkdownToolBar(QToolBar):
     def set_editor(self, editor) -> None:
         self._editor = editor
 
+    def prepend_action(self, action: QAction) -> None:
+        """ツールバーの先頭にアクションを差し込み、続けて区切りを入れる。"""
+        acts = self.actions()
+        before = acts[0] if acts else None
+        if before is not None:
+            self.insertAction(before, action)
+            self.insertSeparator(before)
+        else:
+            self.addAction(action)
+
     def _ed(self):
         return self._editor
 

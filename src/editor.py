@@ -12,7 +12,7 @@ from PyQt6.QtGui import (
 from .highlighter import MarkdownHighlighter
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
-_MD_EXTS    = {".md", ".markdown", ".txt"}
+_MD_EXTS    = {".md", ".markdown", ".txt", ".mdenc"}
 
 _LIST_PREFIX_RE = re.compile(r"^(\s*)([-*+]|\d+\.)\s")
 _ORDERED_RE = re.compile(r"^(\s*)(\d+)\.\s")
@@ -31,6 +31,8 @@ class MarkdownEditor(QPlainTextEdit):
         self._settings = settings
         self._file_path: str | None = None
         self._is_dirty = False
+        self._is_encrypted = False
+        self._encryption_password: str | None = None
 
         self._apply_font()
         self._highlighter = MarkdownHighlighter(self.document())
@@ -62,6 +64,19 @@ class MarkdownEditor(QPlainTextEdit):
 
     def mark_clean(self) -> None:
         self._is_dirty = False
+
+    @property
+    def is_encrypted(self) -> bool:
+        return self._is_encrypted
+
+    @property
+    def encryption_password(self) -> str | None:
+        return self._encryption_password
+
+    def set_encryption(self, password: str | None) -> None:
+        """暗号化状態を設定する。password=None で暗号化なし（平文）。"""
+        self._encryption_password = password
+        self._is_encrypted = password is not None
 
     def set_dark(self, dark: bool) -> None:
         self._highlighter.set_dark(dark)

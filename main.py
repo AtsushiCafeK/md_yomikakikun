@@ -21,7 +21,7 @@ def main() -> None:
 
     app = QApplication(sys.argv)
     app.setApplicationName("MD読み書き君")
-    app.setApplicationVersion("1.0.0")
+    app.setApplicationVersion("1.2.0")
     app.setOrganizationName("local")
 
     settings = Settings()

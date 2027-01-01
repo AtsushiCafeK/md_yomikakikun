@@ -24,7 +24,7 @@ from . import exporter
 from .wp_converter import convert_gutenberg, convert_html as convert_html_wp
 
 
-_MD_EXTS = {".md", ".markdown", ".txt"}
+_MD_EXTS = {".md", ".markdown", ".txt", ".mdenc"}
 
 
 def _has_md_urls(mime: QMimeData) -> bool:
@@ -68,6 +68,12 @@ class MainWindow(QMainWindow):
         # Toolbar
         self._toolbar = MarkdownToolBar(self._settings, self)
         self.addToolBar(self._toolbar)
+
+        # Reload button (prepended to the formatting toolbar)
+        reload_act = QAction("⟳ 再読み込み", self)
+        reload_act.setToolTip("ファイルをディスクから再読み込み (F5)")
+        reload_act.triggered.connect(self._reload_file)
+        self._toolbar.prepend_action(reload_act)
 
         # Central splitter: sidebar | editor | preview
         self._outer_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -124,6 +130,8 @@ class MainWindow(QMainWindow):
         file_menu = mb.addMenu("ファイル(&F)")
         self._add_action(file_menu, "新規(&N)", self._new_file, sc.get("new", "Ctrl+N"))
         self._add_action(file_menu, "開く(&O)…", self._open_file_dialog, sc.get("open", "Ctrl+O"))
+        self._add_action(file_menu, "再読み込み(&R)", self._reload_file,
+                         sc.get("reload", "F5"))
 
         recent_menu = file_menu.addMenu("最近のファイル")
         self._recent_menu = recent_menu
@@ -147,10 +155,10 @@ class MainWindow(QMainWindow):
         self._add_action(edit_menu, "やり直し", lambda: self._ed() and self._ed().redo(), "Ctrl+Y")
         edit_menu.addSeparator()
         self._add_action(edit_menu, "切り取り", lambda: self._ed() and self._ed().cut(), "Ctrl+X")
-        self._add_action(edit_menu, "コピー",   lambda: self._ed() and self._ed().copy(), "Ctrl+C")
+        self._add_action(edit_menu, "コピー",   self._copy, "Ctrl+C")
         self._add_action(edit_menu, "貼り付け", lambda: self._ed() and self._ed().paste(), "Ctrl+V")
         edit_menu.addSeparator()
-        self._add_action(edit_menu, "全選択",   lambda: self._ed() and self._ed().selectAll(), "Ctrl+A")
+        self._add_action(edit_menu, "全選択",   self._select_all, "Ctrl+A")
         edit_menu.addSeparator()
         self._add_action(edit_menu, "検索…(&F)", self._show_search, sc.get("find", "Ctrl+F"))
 
@@ -190,6 +198,11 @@ class MainWindow(QMainWindow):
         tools_menu = mb.addMenu("ツール(&T)")
         self._add_action(tools_menu, "WordPress形式に変換…",
                          self._show_wp_convert, "Ctrl+Shift+W")
+        tools_menu.addSeparator()
+        self._add_action(tools_menu, "🔒 暗号化して保存…",
+                         self._save_encrypted, sc.get("encrypt", "Ctrl+Shift+L"))
+        self._add_action(tools_menu, "🔓 暗号化を解除して保存…",
+                         self._decrypt_save, None)
         tools_menu.addSeparator()
         self._add_action(tools_menu, "設定…", self._show_preferences, "Ctrl+,")
 
@@ -315,6 +328,27 @@ class MainWindow(QMainWindow):
     def _ed(self):
         return self._tabs.current_editor()
 
+    # ------------------------------------------------------------------
+    # Focus-aware clipboard actions
+    # ------------------------------------------------------------------
+    def _copy(self) -> None:
+        """コピー。プレビューにフォーカスがある場合はプレビューからコピーする。"""
+        if self._preview_visible and self._preview.has_focus_within():
+            self._preview.copy_selection()
+            return
+        ed = self._ed()
+        if ed:
+            ed.copy()
+
+    def _select_all(self) -> None:
+        """全選択。プレビューにフォーカスがある場合はプレビューを全選択する。"""
+        if self._preview_visible and self._preview.has_focus_within():
+            self._preview.select_all()
+            return
+        ed = self._ed()
+        if ed:
+            ed.selectAll()
+
     def _on_editor_changed(self, editor) -> None:
         self._toolbar.set_editor(editor)
         if editor is not None:
@@ -399,17 +433,61 @@ class MainWindow(QMainWindow):
         last = self._settings.get("last_directory", str(Path.home()))
         paths, _ = QFileDialog.getOpenFileNames(
             self, "ファイルを開く", last,
-            "Markdown (*.md *.markdown);;Text (*.txt);;All (*)"
+            "Markdown (*.md *.markdown *.mdenc);;暗号化Markdown (*.mdenc);;"
+            "Text (*.txt);;All (*)"
         )
         for p in paths:
             self._open_file(p)
+
+    def _load_file_content(self, path: str, known_password: str | None = None):
+        """ファイルを読み込み (text, is_encrypted, password) を返す。
+
+        暗号化ファイルはパスワード入力を促す（known_password があればまず試す）。
+        ユーザーがキャンセル、または読み込み失敗時は None を返す。
+        """
+        from . import crypto
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+        except OSError as e:
+            QMessageBox.warning(self, "エラー", str(e))
+            return None
+
+        if crypto.is_encrypted(raw):
+            if known_password:
+                try:
+                    return (crypto.decrypt(raw, known_password), True, known_password)
+                except crypto.DecryptError:
+                    pass
+            while True:
+                pw, ok = QInputDialog.getText(
+                    self, "パスワード",
+                    f"暗号化ファイルのパスワードを入力してください:\n{Path(path).name}",
+                    QLineEdit.EchoMode.Password,
+                )
+                if not ok:
+                    return None
+                try:
+                    return (crypto.decrypt(raw, pw), True, pw)
+                except crypto.DecryptError as e:
+                    QMessageBox.warning(self, "復号エラー", str(e))
+
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", errors="replace")
+        return (text, False, None)
 
     def _open_file(self, path: str) -> None:
         existing = self._tabs.find_tab_for_path(path)
         if existing >= 0:
             self._tabs.setCurrentIndex(existing)
             return
-        ed = self._tabs.new_tab(path)
+        loaded = self._load_file_content(path)
+        if loaded is None:
+            return
+        text, is_enc, pw = loaded
+        self._tabs.new_tab(path, content=text, is_encrypted=is_enc, password=pw)
         self._apply_word_wrap()
         self._settings.set("last_directory", os.path.dirname(path))
         self._settings.add_recent(path)
@@ -474,6 +552,162 @@ class MainWindow(QMainWindow):
         if ed is None:
             return
         exporter.export_pdf(self._preview, ed.file_path, self)
+
+    # ------------------------------------------------------------------
+    # Reload from disk
+    # ------------------------------------------------------------------
+    def _reload_file(self) -> None:
+        """現在のタブのファイルをディスクから再読み込みする。"""
+        ed = self._ed()
+        if ed is None or not ed.file_path:
+            QMessageBox.information(
+                self, "再読み込み", "再読み込みできる保存済みファイルがありません。"
+            )
+            return
+        if not os.path.exists(ed.file_path):
+            QMessageBox.warning(
+                self, "再読み込み",
+                f"ファイルが見つかりません:\n{ed.file_path}"
+            )
+            return
+        if ed.is_dirty:
+            resp = QMessageBox.question(
+                self, "再読み込み",
+                "未保存の変更があります。破棄してディスクから再読み込みしますか？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            if resp != QMessageBox.StandardButton.Yes:
+                return
+
+        loaded = self._load_file_content(
+            ed.file_path, known_password=ed.encryption_password
+        )
+        if loaded is None:
+            return
+        text, is_enc, pw = loaded
+
+        # スクロール位置を可能な範囲で保持する
+        sb = ed.verticalScrollBar()
+        prev_scroll = sb.value()
+        ed.setPlainText(text)
+        ed.set_encryption(pw if is_enc else None)
+        ed.mark_clean()
+        sb.setValue(min(prev_scroll, sb.maximum()))
+
+        idx = self._tabs.find_tab_for_path(ed.file_path)
+        if idx >= 0:
+            self._tabs._update_tab_title(idx, ed)
+        self._update_preview()
+        self._update_status()
+
+    # ------------------------------------------------------------------
+    # Encryption
+    # ------------------------------------------------------------------
+    def _prompt_new_password(self) -> str | None:
+        """新規暗号化パスワードを確認付きで入力させる。キャンセル時 None。"""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("パスワードを設定")
+        layout = QVBoxLayout(dlg)
+        form = QFormLayout()
+        pw1 = QLineEdit()
+        pw1.setEchoMode(QLineEdit.EchoMode.Password)
+        pw2 = QLineEdit()
+        pw2.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow("パスワード:", pw1)
+        form.addRow("確認入力:", pw2)
+        layout.addLayout(form)
+        info = QLabel("⚠ パスワードを忘れると内容を復元できません。安全に保管してください。")
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        layout.addWidget(buttons)
+
+        def _try_accept() -> None:
+            if not pw1.text():
+                QMessageBox.warning(dlg, "パスワード", "パスワードを入力してください。")
+                return
+            if pw1.text() != pw2.text():
+                QMessageBox.warning(dlg, "パスワード", "パスワードが一致しません。")
+                return
+            dlg.accept()
+
+        buttons.accepted.connect(_try_accept)
+        buttons.rejected.connect(dlg.reject)
+        pw1.setFocus()
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            return pw1.text()
+        return None
+
+    def _save_encrypted(self) -> None:
+        """現在の内容をパスワードで暗号化して保存する。"""
+        ed = self._ed()
+        if ed is None:
+            return
+        pw = self._prompt_new_password()
+        if pw is None:
+            return
+        if ed.file_path:
+            default = str(Path(ed.file_path).with_suffix(".mdenc"))
+        else:
+            last = self._settings.get("last_directory", str(Path.home()))
+            default = os.path.join(last, "無題.mdenc")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "暗号化して保存", default, "暗号化Markdown (*.mdenc);;All (*)"
+        )
+        if not path:
+            return
+        ed.file_path = path
+        ed.set_encryption(pw)
+        if self._tabs.save_current():
+            self._settings.set("last_directory", os.path.dirname(path))
+            self._settings.add_recent(path)
+            self._rebuild_recent_menu()
+            self._update_status()
+            QMessageBox.information(
+                self, "暗号化",
+                "暗号化して保存しました。\n"
+                "このファイルはパスワードなしには開けません。"
+            )
+
+    def _decrypt_save(self) -> None:
+        """暗号化を解除して平文として保存する。"""
+        ed = self._ed()
+        if ed is None:
+            return
+        if not ed.is_encrypted:
+            QMessageBox.information(
+                self, "暗号化の解除", "現在のファイルは暗号化されていません。"
+            )
+            return
+        resp = QMessageBox.question(
+            self, "暗号化の解除",
+            "暗号化を解除して平文（暗号化なし）で保存します。よろしいですか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if resp != QMessageBox.StandardButton.Yes:
+            return
+        if ed.file_path:
+            default = str(Path(ed.file_path).with_suffix(".md"))
+        else:
+            last = self._settings.get("last_directory", str(Path.home()))
+            default = os.path.join(last, "無題.md")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "暗号化を解除して保存", default, "Markdown (*.md *.markdown);;All (*)"
+        )
+        if not path:
+            return
+        ed.file_path = path
+        ed.set_encryption(None)
+        if self._tabs.save_current():
+            self._settings.set("last_directory", os.path.dirname(path))
+            self._settings.add_recent(path)
+            self._rebuild_recent_menu()
+            self._update_status()
+            QMessageBox.information(
+                self, "暗号化の解除", "暗号化を解除して保存しました。"
+            )
 
     # ------------------------------------------------------------------
     # View toggles
@@ -675,7 +909,7 @@ class MainWindow(QMainWindow):
     def _show_about(self) -> None:
         QMessageBox.about(
             self, "MD読み書き君",
-            "MD読み書き君 v1.0\n\nPython 3.12 / PyQt6 製 Markdown エディタ"
+            "MD読み書き君 v1.2.0\n\nPython 3.12 / PyQt6 製 Markdown エディタ"
         )
 
     # ------------------------------------------------------------------
