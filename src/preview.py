@@ -2,12 +2,12 @@
 from __future__ import annotations
 from pathlib import Path
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtWebEngineCore import QWebEngineSettings
+from PyQt6.QtWebEngineCore import QWebEngineSettings, QWebEnginePage
 from PyQt6.QtCore import QUrl, pyqtSignal
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QWidget, QApplication
 from PyQt6.QtGui import QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent
 
-_MD_EXTS = {".md", ".markdown", ".txt"}
+_MD_EXTS = {".md", ".markdown", ".txt", ".mdenc"}
 
 
 class PreviewWidget(QWebEngineView):
@@ -90,6 +90,28 @@ class PreviewWidget(QWebEngineView):
 
     def export_pdf(self, output_path: str) -> None:
         self.page().printToPdf(output_path)
+
+    # ------------------------------------------------------------------
+    # Clipboard / selection (for Ctrl+C support on the preview side)
+    # ------------------------------------------------------------------
+    def has_focus_within(self) -> bool:
+        """プレビュー本体または内部のレンダリングウィジェットにフォーカスがあるか。
+
+        QWebEngineView は内部に子ウィジェット（フォーカスプロキシ）を持つため、
+        hasFocus() だけでは判定できない。フォーカスウィジェットが自分の子孫かを見る。
+        """
+        fw = QApplication.focusWidget()
+        if fw is None:
+            return False
+        return fw is self or self.isAncestorOf(fw)
+
+    def copy_selection(self) -> None:
+        """選択範囲をクリップボードへコピーする。"""
+        self.page().triggerAction(QWebEnginePage.WebAction.Copy)
+
+    def select_all(self) -> None:
+        """プレビュー本文を全選択する。"""
+        self.page().triggerAction(QWebEnginePage.WebAction.SelectAll)
 
     # ------------------------------------------------------------------
     # File drag & drop (intercept before Chromium where possible)

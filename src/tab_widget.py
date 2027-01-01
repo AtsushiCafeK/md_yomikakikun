@@ -26,7 +26,19 @@ class TabWidget(QTabWidget):
         self.currentChanged.connect(lambda _: self.current_editor_changed.emit(self.current_editor()))
 
     # ------------------------------------------------------------------
-    def new_tab(self, path: str | None = None) -> MarkdownEditor:
+    def new_tab(
+        self,
+        path: str | None = None,
+        content: str | None = None,
+        is_encrypted: bool = False,
+        password: str | None = None,
+    ) -> MarkdownEditor:
+        """新しいタブを開く。
+
+        content を指定した場合はディスクを読まずその内容を表示する（暗号化ファイルの
+        復号済みテキストなど、呼び出し側で内容を用意するケース）。content=None で
+        path が存在する場合のみ、後方互換でディスクから平文として読み込む。
+        """
         editor = MarkdownEditor(self._settings)
         editor.textChanged.connect(lambda: self._on_text_changed(editor))
 
@@ -39,7 +51,13 @@ class TabWidget(QTabWidget):
         idx = self.addTab(container, title)
         self.setCurrentIndex(idx)
 
-        if path and Path(path).exists():
+        if content is not None:
+            editor.file_path = path              # パスを先に設定してから内容をセット
+            editor.setPlainText(content)
+            editor.set_encryption(password if is_encrypted else None)
+            editor.mark_clean()
+            self._update_tab_title(idx, editor)
+        elif path and Path(path).exists():
             try:
                 editor.file_path = path          # パスを先に設定してから内容をセット
                 with open(path, "r", encoding="utf-8") as f:
@@ -84,15 +102,31 @@ class TabWidget(QTabWidget):
     def _save_editor(self, ed: MarkdownEditor) -> bool:
         if not ed.file_path:
             from PyQt6.QtWidgets import QFileDialog
+            if ed.is_encrypted:
+                filt = "暗号化Markdown (*.mdenc);;All (*)"
+            else:
+                filt = "Markdown (*.md *.markdown);;All (*)"
             path, _ = QFileDialog.getSaveFileName(
-                self, "名前を付けて保存", "", "Markdown (*.md *.markdown);;All (*)"
+                self, "名前を付けて保存", "", filt
             )
             if not path:
                 return False
             ed.file_path = path
         try:
-            with open(ed.file_path, "w", encoding="utf-8") as f:
-                f.write(ed.toPlainText())
+            if ed.is_encrypted:
+                from . import crypto
+                if not ed.encryption_password:
+                    QMessageBox.warning(
+                        self, "保存エラー",
+                        "暗号化パスワードが設定されていません。"
+                    )
+                    return False
+                data = crypto.encrypt(ed.toPlainText(), ed.encryption_password)
+                with open(ed.file_path, "wb") as f:
+                    f.write(data)
+            else:
+                with open(ed.file_path, "w", encoding="utf-8") as f:
+                    f.write(ed.toPlainText())
             ed.mark_clean()
             idx = self.find_tab_for_path(ed.file_path)
             if idx >= 0:
@@ -135,9 +169,12 @@ class TabWidget(QTabWidget):
 
     def _update_tab_title(self, idx: int, editor: MarkdownEditor) -> None:
         name = Path(editor.file_path).name if editor.file_path else _UNTITLED
-        title = ("● " if editor.is_dirty else "") + name
+        title = ("● " if editor.is_dirty else "") + ("🔒 " if editor.is_encrypted else "") + name
         self.setTabText(idx, title)
-        self.setTabToolTip(idx, editor.file_path or "")
+        tip = editor.file_path or ""
+        if editor.is_encrypted:
+            tip = (tip + "\n🔒 暗号化されています").strip()
+        self.setTabToolTip(idx, tip)
 
     def set_dark(self, dark: bool) -> None:
         for i in range(self.count()):

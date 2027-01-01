@@ -44,7 +44,7 @@ class FileBrowser(QWidget):
         # File tree
         self._model = QFileSystemModel()
         self._model.setFilter(QDir.Filter.NoDotAndDotDot | QDir.Filter.Files | QDir.Filter.Dirs)
-        self._model.setNameFilters(["*.md", "*.markdown", "*.txt"])
+        self._model.setNameFilters(["*.md", "*.markdown", "*.txt", "*.mdenc"])
         self._model.setNameFilterDisables(False)
 
         self._tree = QTreeView()

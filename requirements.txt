@@ -4,3 +4,4 @@ markdown>=3.5.0
 pymdown-extensions>=10.3.0
 Pygments>=2.17.0
 PyYAML>=6.0.1
+cryptography>=42.0.0
